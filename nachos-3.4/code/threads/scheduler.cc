@@ -73,6 +73,13 @@ Scheduler::FindNextToRun ()
     return (Thread *)readyList->Remove();
 }
 
+bool
+Scheduler::RemoveFromReadyList(Thread *thread)
+{
+    ASSERT(interrupt->getLevel() == IntOff);
+    return readyList->RemoveItem((void *)thread);
+}
+
 //----------------------------------------------------------------------
 // Scheduler::Run
 // 	Dispatch the CPU to nextThread.  Save the state of the old thread,
@@ -130,6 +137,9 @@ Scheduler::Run (Thread *nextThread)
     if (currentThread->space != NULL) {		// if there is an address space
         currentThread->RestoreUserState();     // to restore, do it.
 	currentThread->space->RestoreState();
+#ifdef CHANGED
+	CheckForKilledProcess();
+#endif
     }
 #endif
 }

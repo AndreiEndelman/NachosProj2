@@ -35,7 +35,7 @@ CPP = gcc -m32 -E
 INCDIR =-I../userprog -I../threads
 CFLAGS = -G 0 -c $(INCDIR)
 
-all: halt shell matmult sort forktest exectest execbad forkexec
+all: halt shell matmult sort forktest exectest execbad forkexec processtest killblocked
 
 start.o: start.s ../userprog/syscall.h
 	$(CPP) $(CPPFLAGS) start.c > strt.s
@@ -89,3 +89,15 @@ forkexec.o: forkexec.c
 forkexec: forkexec.o start.o
 	$(LD) $(LDFLAGS) start.o forkexec.o -o forkexec.coff
 	../bin/coff2noff forkexec.coff forkexec
+
+processtest.o: processtest.c
+	$(CC) $(CFLAGS) -c processtest.c
+processtest: processtest.o start.o
+	$(LD) $(LDFLAGS) start.o processtest.o -o processtest.coff
+	../bin/coff2noff processtest.coff processtest
+
+killblocked.o: killblocked.c
+	$(CC) $(CFLAGS) -c killblocked.c
+killblocked: killblocked.o start.o
+	$(LD) $(LDFLAGS) start.o killblocked.o -o killblocked.coff
+	../bin/coff2noff killblocked.coff killblocked

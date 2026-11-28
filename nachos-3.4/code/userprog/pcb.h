@@ -25,6 +25,8 @@ class PCB {
     // For Exit / Join (Andrei)
     int exitStatus;
     bool exited;
+    bool killPending;
+    PCB *waitingOn;
     Lock *joinLock;
     Condition *joinCond;
 };
@@ -37,6 +39,7 @@ class PCBTable {
     int  Alloc(PCB *pcb);   // lowest free pid >= 1, or -1 if the table is full
     void Free(int pid);
     PCB *Get(int pid);      // NULL if the pid is out of range or unused
+    void ReparentChildren(PCB *parent);
 
   private:
     BitMap *pids;

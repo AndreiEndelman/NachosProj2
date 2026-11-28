@@ -37,6 +37,7 @@ class MemoryManager;
 class PCBTable;
 extern MemoryManager *memManager;	// hands out physical pages
 extern PCBTable *pcbTable;		// hands out pids
+extern void CheckForKilledProcess();
 #endif
 #endif
 

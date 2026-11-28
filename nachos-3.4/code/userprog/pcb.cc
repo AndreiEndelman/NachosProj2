@@ -11,6 +11,8 @@ PCB::PCB(PCB *parentProcess, Thread *processThread)
     thread = processThread;
     exitStatus = 0;
     exited = false;
+    killPending = false;
+    waitingOn = NULL;
     joinLock = new Lock("join lock");
     joinCond = new Condition("join condition");
 }
@@ -67,5 +69,26 @@ PCBTable::Get(int pid)
 {
     if (pid <= 0 || pid >= MAX_PROCESSES)
         return NULL;
-    return table[pid];
+    lock->Acquire();
+    PCB *pcb = table[pid];
+    lock->Release();
+    return pcb;
+}
+
+void
+PCBTable::ReparentChildren(PCB *parent)
+{
+    lock->Acquire();
+    for (int pid = 1; pid < MAX_PROCESSES; pid++) {
+        PCB *child = table[pid];
+        if (child != NULL && child->parent == parent) {
+            child->parent = NULL;
+            if (child->exited) {
+                table[pid] = NULL;
+                pids->Clear(pid);
+                delete child;
+            }
+        }
+    }
+    lock->Release();
 }

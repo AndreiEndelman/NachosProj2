@@ -51,6 +51,7 @@
 #ifdef CHANGED
 #include "pcb.h"
 #include "memorymanager.h"
+#include "synch.h"
 
 //----------------------------------------------------------------------
 // AdvancePC
@@ -79,6 +80,7 @@ ForkStart(int unused)
 {
     currentThread->RestoreUserState();
     currentThread->space->RestoreState();
+    CheckForKilledProcess();
     machine->Run();		// never returns
     ASSERT(FALSE);
 }
@@ -206,7 +208,149 @@ doExec(int nameAddr)
 	  pid, name, space->getNumPages());
     return TRUE;
 }
+
+static void
+PublishExit(PCB *process, int status)
+{
+    pcbTable->ReparentChildren(process);
+    process->joinLock->Acquire();
+    process->exitStatus = status;
+    process->exited = TRUE;
+    process->waitingOn = NULL;
+    process->joinCond->Broadcast(process->joinLock);
+    process->joinLock->Release();
+}
+
+static void
+TerminateCurrentProcess(int status)
+{
+    Thread *thread = currentThread;
+    PCB *process = thread->pcb;
+    int pid = process->pid;
+    bool orphaned = process->parent == NULL;
+
+    if (thread->space != NULL) {
+	delete thread->space;
+	thread->space = NULL;
+    }
+    process->thread = NULL;
+    printf("Process [%d] exits with [%d]\n", pid, status);
+    PublishExit(process, status);
+
+    if (orphaned) {
+	pcbTable->Free(pid);
+	thread->pcb = NULL;
+	delete process;
+    }
+    thread->Finish();
+}
+
+static void
+TerminateReadyProcess(PCB *process)
+{
+    Thread *thread = process->thread;
+    int pid = process->pid;
+    bool orphaned = process->parent == NULL;
+
+    if (thread->space != NULL) {
+	delete thread->space;
+	thread->space = NULL;
+    }
+    thread->pcb = NULL;
+    process->thread = NULL;
+    printf("Process [%d] exits with [-1]\n", pid);
+    PublishExit(process, -1);
+
+    if (orphaned) {
+	pcbTable->Free(pid);
+	delete process;
+    }
+    delete thread;
+}
+
+static int
+doJoin(int pid)
+{
+    PCB *parent = currentThread->pcb;
+    IntStatus oldLevel = interrupt->SetLevel(IntOff);
+    PCB *child = pcbTable->Get(pid);
+    if (child == NULL || child == parent || child->parent != parent) {
+	interrupt->SetLevel(oldLevel);
+	return -1;
+    }
+
+    child->joinLock->Acquire();
+    interrupt->SetLevel(oldLevel);
+    while (!child->exited) {
+	parent->waitingOn = child;
+	child->joinCond->Wait(child->joinLock);
+	parent->waitingOn = NULL;
+    }
+    int status = child->exitStatus;
+    child->parent = NULL;
+    child->joinLock->Release();
+
+    pcbTable->Free(pid);
+    delete child;
+    return status;
+}
+
+static int
+doKill(int pid)
+{
+    IntStatus oldLevel = interrupt->SetLevel(IntOff);
+    PCB *caller = currentThread->pcb;
+    PCB *target = pcbTable->Get(pid);
+    if (target == NULL || target->exited || target->thread == NULL) {
+	printf("Process [%d] cannot kill process [%d]: doesn't exist\n",
+	       caller->pid, pid);
+	interrupt->SetLevel(oldLevel);
+	return -1;
+    }
+
+    if (target == caller) {
+	printf("Process [%d] killed process [%d]\n", caller->pid, pid);
+	TerminateCurrentProcess(-1);
+	return 0;
+    }
+
+    Thread *thread = target->thread;
+    ThreadStatus status = thread->getStatus();
+    if (status == READY && scheduler->RemoveFromReadyList(thread)) {
+	printf("Process [%d] killed process [%d]\n", caller->pid, pid);
+	TerminateReadyProcess(target);
+	interrupt->SetLevel(oldLevel);
+	return 0;
+    }
+
+    if (status == BLOCKED) {
+	PCB *waitingOn = target->waitingOn;
+	target->killPending = TRUE;
+	if (waitingOn != NULL) {
+	    waitingOn->joinLock->Acquire();
+	    waitingOn->joinCond->Broadcast(waitingOn->joinLock);
+	    waitingOn->joinLock->Release();
+	}
+	printf("Process [%d] killed process [%d]\n", caller->pid, pid);
+	interrupt->SetLevel(oldLevel);
+	return 0;
+    }
+
+    printf("Process [%d] cannot kill process [%d]: doesn't exist\n",
+	   caller->pid, pid);
+    interrupt->SetLevel(oldLevel);
+    return -1;
+}
 #endif // CHANGED
+
+#ifdef CHANGED
+void
+CheckForKilledProcess()
+{
+    if (currentThread->pcb != NULL && currentThread->pcb->killPending)
+	TerminateCurrentProcess(-1);
+}
+#endif
 
 void
 ExceptionHandler(ExceptionType which)
@@ -222,7 +366,7 @@ ExceptionHandler(ExceptionType which)
 	    break;
 
 	case SC_Fork:
-	    printf("System Call: [%d] invoked Fork.\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Fork\n", currentThread->pcb->pid);
 	    machine->WriteRegister(2, doFork(machine->ReadRegister(4)));
 	    AdvancePC();
 	    break;
@@ -237,10 +381,28 @@ ExceptionHandler(ExceptionType which)
 	    // on success don't touch the PC, the new program starts at 0
 	    break;
 
-	// Andrei: add SC_Yield, SC_Exit, SC_Join, SC_Kill here.
-	// Pattern: read args from r4 (r5, r6...), write the return value
-	// to r2, and call AdvancePC() before break (except Exit/Halt,
-	// which never return to the program).
+	case SC_Yield:
+	    printf("System Call: [%d] invoked Yield\n", currentThread->pcb->pid);
+	    currentThread->Yield();
+	    AdvancePC();
+	    break;
+
+	case SC_Exit:
+	    printf("System Call: [%d] invoked Exit\n", currentThread->pcb->pid);
+	    TerminateCurrentProcess(machine->ReadRegister(4));
+	    break;
+
+	case SC_Join:
+	    printf("System Call: [%d] invoked Join\n", currentThread->pcb->pid);
+	    machine->WriteRegister(2, doJoin(machine->ReadRegister(4)));
+	    AdvancePC();
+	    break;
+
+	case SC_Kill:
+	    printf("System Call: [%d] invoked Kill\n", currentThread->pcb->pid);
+	    machine->WriteRegister(2, doKill(machine->ReadRegister(4)));
+	    AdvancePC();
+	    break;
 
 	default:
 	    printf("Unexpected system call %d\n", type);

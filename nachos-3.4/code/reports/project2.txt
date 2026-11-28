@@ -6,16 +6,17 @@ Partner 3 Name: Uriel Zeledon (Fork, process and memory infrastructure)
 
 System call status
 ------------------
-Fork:  Completed (Uriel). Child gets a copy of the parent's memory and starts at func.
-Exec:  TODO (Alec)
-Yield: TODO (Andrei)
-Exit:  TODO (Andrei)
-Join:  TODO (Andrei)
-Kill:  TODO (Andrei)
+Fork:  Complete. Child receives a private copy of the parent address space.
+Exec:  Complete. Replaces the current process only after validating the NOFF.
+Yield: Complete. Uses the Nachos thread scheduler to yield the CPU.
+Exit:  Complete. Records status, releases memory, and wakes Join waiters.
+Join:  Complete. Waits for a direct child and returns its exit status.
+Kill:  Complete. Terminates a live process; killed processes exit with status -1.
 
 Files added or changed
 ----------------------
-userprog/exception.cc      Syscall dispatch (switch on r2), AdvancePC, Fork
+userprog/exception.cc      Syscall dispatch (switch on r2), AdvancePC, Fork,
+                           Exec, Yield, Exit, Join, Kill and process cleanup
 userprog/pcb.h, pcb.cc     Process Control Block and the pid table (new)
 userprog/memorymanager.h, memorymanager.cc
                            Physical page allocator (new)
@@ -30,8 +31,11 @@ threads/system.h, system.cc
                            Global memManager and pcbTable, created in Initialize()
 Makefile.common            Builds memorymanager.cc and pcb.cc
 test/forktest.c            Small Fork test (see Testing)
+test/processtest.c          Yield, Exit, Join, Kill, and invalid-ID test
+test/killblocked.c           Kill of a process blocked in Join
 
-All changes are inside #ifdef CHANGED, as in Project 1.
+The process-specific changes are guarded by CHANGED where appropriate.
+List and scheduler support for removing a killed ready thread is shared code.
 
 Infrastructure: implementation summary (Uriel Zeledon)
 --------------------------------------
@@ -84,21 +88,48 @@ never goes through the restore code in Scheduler::Run(), so ForkStart
 restores the child's registers and page table itself and then calls
 machine->Run().
 
+Yield, Exit, Join, and Kill: implementation summary
+--------------------------------------------------
+Yield calls Thread::Yield and advances the user PC after the process resumes.
+Exit records its status, frees the address space, wakes Join waiters, and
+finishes the kernel thread. Exited children remain in the process table until
+their parent joins them; children of an exiting parent are reparented and
+unclaimed exited children are reclaimed.
+
+Join accepts a direct child process ID, blocks on that child's condition
+variable, and returns the child's exit status. Invalid IDs, non-child IDs,
+and repeated joins return -1. This direct-child rule follows the parent/child
+status relationship described in the assignment.
+
+Kill returns 0 for a live process and -1 for a missing or already-exited
+process. A ready target is removed from the scheduler queue and cleaned up
+immediately. A blocked target is marked for termination when it next resumes;
+if it is waiting in Join, it is woken so it can terminate promptly. A killed
+process exits with status -1. The scheduler removes ready threads through a
+specific-item List operation.
+
 Testing
 -------
-test/forktest.c forks a child that calls Halt(), while the parent loops
-forever. Run with time slicing so the parent is preempted:
+test/forktest.c forks a child that calls Halt(), while the parent loops. Run
+with time slicing so the parent gets preempted:
 
     ./nachos -rs 5 -x ../test/forktest
 
-Output:
-    System Call: [1] invoked Fork.
-    Process [1] Fork: start at address [0xd0] with [11] pages memory
-    Machine halting!
+test/processtest.c exercises Yield scheduling, child Exit status, successful
+and repeated/invalid Join, successful Kill of a ready child, and invalid Kill:
 
-The machine halts from the child, which shows the child ran on its own copy
-of the parent's address space. Tested on Ubuntu 24.04 (WSL) with the bundled
-cross-compiler.
+    ./nachos -rs 5 -x ../test/processtest
 
-TODO: results of the TA tests (fork, join, exec, kill, memory) once all
-system calls are in.
+test/killblocked.c exercises killing a process while it is blocked in Join:
+
+    ./nachos -rs 5 -x ../test/killblocked
+
+The test should finish with process 1 exiting with status 0. Existing
+exectest.c and execbad.c cover successful Exec and its failure cases:
+
+    ./nachos -x ../test/exectest
+    ./nachos -x ../test/execbad
+
+These tests were built and run in WSL with the bundled MIPS cross-compiler.
+The implementation assumes Kill supplies exit status -1 and Join is limited
+to direct children, since these details are not fully specified.

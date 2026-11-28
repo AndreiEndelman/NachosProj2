@@ -127,6 +127,29 @@ List::Remove()
     return SortedRemove(NULL);  // Same as SortedRemove, but ignore the key
 }
 
+bool
+List::RemoveItem(void *item)
+{
+    ListElement *previous = NULL;
+    ListElement *element = first;
+
+    while (element != NULL && element->item != item) {
+	previous = element;
+	element = element->next;
+    }
+    if (element == NULL)
+	return FALSE;
+
+    if (previous == NULL)
+	first = element->next;
+    else
+	previous->next = element->next;
+    if (last == element)
+	last = previous;
+    delete element;
+    return TRUE;
+}
+
 //----------------------------------------------------------------------
 // List::Mapcar
 //	Apply a function to each item on the list, by walking through  
