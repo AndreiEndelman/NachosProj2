@@ -131,6 +131,81 @@ doFork(int funcAddr)
     child->Fork(ForkStart, 0);	// put the child on the ready list
     return childPid;
 }
+
+#define MaxFileNameLen 128
+
+// FALSE on a bad address or no '\0' in the first maxLen bytes
+
+static bool
+ReadUserString(int virtAddr, char *buf, int maxLen)
+{
+    for (int i = 0; i < maxLen; i++) {
+	int physAddr;
+	if (!currentThread->space->Translate(virtAddr + i, &physAddr))
+	    return FALSE;
+	buf[i] = machine->mainMemory[physAddr];
+	if (buf[i] == '\0')
+	    return TRUE;
+    }
+    return FALSE;
+}
+
+// same thread and pid, new program. FALSE means the old one is untouched
+
+static bool
+doExec(int nameAddr)
+{
+    int pid = currentThread->pcb->pid;
+    char name[MaxFileNameLen];
+
+    if (!ReadUserString(nameAddr, name, MaxFileNameLen)) {
+	DEBUG('a', "Exec: bad filename pointer 0x%x\n", nameAddr);
+	return FALSE;
+    }
+    printf("Exec Program: [%d] loading [%s]\n", pid, name);
+
+    OpenFile *executable = fileSystem->Open(name);
+    if (executable == NULL) {
+	DEBUG('a', "Exec: can't open %s\n", name);
+	return FALSE;
+    }
+
+    // no context switch from the page count until the new space is
+    // built, or another process could grab the pages we counted on
+    IntStatus oldLevel = interrupt->SetLevel(IntOff);
+
+    AddrSpace *oldSpace = currentThread->space;
+    int needed = AddrSpace::PagesNeeded(executable);
+    if (needed < 0) {
+	DEBUG('a', "Exec: %s is not a NOFF file\n", name);
+	interrupt->SetLevel(oldLevel);
+	delete executable;
+	return FALSE;
+    }
+    // our own pages come back when the old space goes, so count them
+    int available = memManager->NumFreePages() + (int)oldSpace->getNumPages();
+    if (needed > available) {
+	DEBUG('a', "Exec: %s needs %d pages, only %d available\n",
+	      name, needed, available);
+	interrupt->SetLevel(oldLevel);
+	delete executable;
+	return FALSE;
+    }
+
+    // free the old pages first or the new program might not fit
+    delete oldSpace;
+    AddrSpace *space = new AddrSpace(executable);
+    ASSERT(space->IsValid());		// we already checked it fits
+    currentThread->space = space;
+    delete executable;
+
+    space->InitRegisters();
+    space->RestoreState();
+    interrupt->SetLevel(oldLevel);
+    DEBUG('a', "Exec: pid %d now running %s, %d pages\n",
+	  pid, name, space->getNumPages());
+    return TRUE;
+}
 #endif // CHANGED
 
 void
@@ -152,8 +227,17 @@ ExceptionHandler(ExceptionType which)
 	    AdvancePC();
 	    break;
 
+	case SC_Exec:
+	    printf("System Call: [%d] invoked Exec\n", currentThread->pcb->pid);
+	    if (!doExec(machine->ReadRegister(4))) {
+		DEBUG('a', "Exec failed, returning -1\n");
+		machine->WriteRegister(2, -1);
+		AdvancePC();
+	    }
+	    // on success don't touch the PC, the new program starts at 0
+	    break;
+
 	// Andrei: add SC_Yield, SC_Exit, SC_Join, SC_Kill here.
-	// Alec:   add SC_Exec here.
 	// Pattern: read args from r4 (r5, r6...), write the return value
 	// to r2, and call AdvancePC() before break (except Exit/Halt,
 	// which never return to the program).

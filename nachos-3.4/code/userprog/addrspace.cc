@@ -121,6 +121,59 @@ AddrSpace::AddrSpace(OpenFile *executable)
 	LoadSegment(executable, noffH.initData.virtualAddr,
 		    noffH.initData.size, noffH.initData.inFileAddr);
     }
+
+    printf("Loaded Program: [%d] code | [%d] data | [%d] bss\n",
+	   noffH.code.size, noffH.initData.size, noffH.uninitData.size);
+}
+
+// empty segments get junk addrs from coff2noff and never get loaded, so skip them.
+// subtract instead of add so huge addrs can't overflow
+static bool
+SegmentOK(Segment *seg, int spaceSize, int fileLen, bool inFile)
+{
+    if (seg->size == 0)
+	return TRUE;
+    if (seg->virtualAddr < 0 || seg->virtualAddr > spaceSize - seg->size)
+	return FALSE;
+    if (inFile && (seg->inFileAddr < 0 || seg->inFileAddr > fileLen - seg->size))
+	return FALSE;
+    return TRUE;
+}
+
+// Exec checks the file with this before ditching the old space
+
+int
+AddrSpace::PagesNeeded(OpenFile *executable)
+{
+    NoffHeader noffH;
+
+    if (executable->ReadAt((char *)&noffH, sizeof(noffH), 0) != sizeof(noffH))
+	return -1;
+    if ((noffH.noffMagic != NOFFMAGIC) &&
+		(WordToHost(noffH.noffMagic) == NOFFMAGIC))
+	SwapHeader(&noffH);
+    if (noffH.noffMagic != NOFFMAGIC)
+	return -1;
+    // bogus header sizes could wrap the sum below, and can't fit anyway
+    int maxSize = NumPhysPages * PageSize;
+    if (noffH.code.size < 0 || noffH.code.size > maxSize ||
+		noffH.initData.size < 0 || noffH.initData.size > maxSize ||
+		noffH.uninitData.size < 0 || noffH.uninitData.size > maxSize)
+	return -1;
+
+    unsigned int size = noffH.code.size + noffH.initData.size +
+			noffH.uninitData.size + UserStackSize;
+    int pages = divRoundUp(size, PageSize);
+
+    // a bad segment would hit the ASSERT in LoadSegment after the old
+    // space is already gone. bss isn't in the file, so skip its inFileAddr
+    int spaceSize = pages * PageSize;
+    int fileLen = executable->Length();
+    if (!SegmentOK(&noffH.code, spaceSize, fileLen, TRUE) ||
+		!SegmentOK(&noffH.initData, spaceSize, fileLen, TRUE) ||
+		!SegmentOK(&noffH.uninitData, spaceSize, fileLen, FALSE))
+	return -1;
+    return pages;
 }
 
 //----------------------------------------------------------------------

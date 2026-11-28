@@ -40,6 +40,7 @@ class AddrSpace {
     unsigned int getNumPages() { return numPages; }
     bool IsValid() { return valid; }	// FALSE if the program didn't fit
 					// in free memory (Exec returns -1)
+    static int PagesNeeded(OpenFile *executable);  // -1 if not a NOFF file
 #endif
 
   private:
