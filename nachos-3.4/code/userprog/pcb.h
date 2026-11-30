@@ -31,6 +31,16 @@ class PCB {
     PCB *waitingOn;
     Lock *joinLock;
     Condition *joinCond;
+
+    // Exited children that haven't been joined yet, oldest first. Their pids
+    // are already free for reuse, so Join finds them here, not in PCBTable.
+    PCB *zombieHead;
+    PCB *zombieTail;
+    PCB *zombieNext;
+    void AddZombie(PCB *zombie);
+    PCB *FindZombie(int childPid);	// oldest zombie with this pid, or NULL
+    void RemoveZombie(PCB *zombie);
+    void FreeZombies();
 };
 
 class PCBTable {

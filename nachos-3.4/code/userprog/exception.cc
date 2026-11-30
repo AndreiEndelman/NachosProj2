@@ -209,48 +209,53 @@ doExec(int nameAddr)
     return TRUE;
 }
 
-static void
+// Marks the process exited and frees its pid for reuse. If it still has a
+// parent, it stays on the parent's zombie list until joined. Returns TRUE if
+// nobody can join it, so the caller must delete the PCB. Interrupts must be off.
+static bool
 PublishExit(PCB *process, int status)
 {
+    pcbTable->Free(process->pid);
     pcbTable->ReparentChildren(process);
+    process->FreeZombies();		// nobody is left to join these
+
     process->joinLock->Acquire();
     process->exitStatus = status;
     process->exited = TRUE;
     process->waitingOn = NULL;
+    if (process->parent != NULL)
+	process->parent->AddZombie(process);
     process->joinCond->Broadcast(process->joinLock);
     process->joinLock->Release();
+    return process->parent == NULL;
 }
 
 static void
 TerminateCurrentProcess(int status)
 {
+    interrupt->SetLevel(IntOff);	// Finish() leaves them off anyway
     Thread *thread = currentThread;
     PCB *process = thread->pcb;
-    int pid = process->pid;
-    bool orphaned = process->parent == NULL;
 
     if (thread->space != NULL) {
 	delete thread->space;
 	thread->space = NULL;
     }
     process->thread = NULL;
-    printf("Process [%d] exits with [%d]\n", pid, status);
-    pcbTable->Free(pid);   // free pid at exit so it can be reused
-    PublishExit(process, status);
+    printf("Process [%d] exits with [%d]\n", process->pid, status);
 
-    if (orphaned) {
+    if (PublishExit(process, status)) {
 	thread->pcb = NULL;
 	delete process;
     }
     thread->Finish();
 }
 
+// Interrupts are already off (called from doKill).
 static void
 TerminateReadyProcess(PCB *process)
 {
     Thread *thread = process->thread;
-    int pid = process->pid;
-    bool orphaned = process->parent == NULL;
 
     if (thread->space != NULL) {
 	delete thread->space;
@@ -258,13 +263,10 @@ TerminateReadyProcess(PCB *process)
     }
     thread->pcb = NULL;
     process->thread = NULL;
-    printf("Process [%d] exits with [-1]\n", pid);
-    pcbTable->Free(pid);   // free pid at exit so it can be reused
-    PublishExit(process, -1);
+    printf("Process [%d] exits with [-1]\n", process->pid);
 
-    if (orphaned) {
+    if (PublishExit(process, -1))
 	delete process;
-    }
     delete thread;
 }
 
@@ -273,24 +275,29 @@ doJoin(int pid)
 {
     PCB *parent = currentThread->pcb;
     IntStatus oldLevel = interrupt->SetLevel(IntOff);
-    PCB *child = pcbTable->Get(pid);
-    if (child == NULL || child == parent || child->parent != parent) {
-	interrupt->SetLevel(oldLevel);
-	return -1;
+
+    // An already-exited child is on our zombie list; its pid may even have
+    // been reused by now, so check there before the live table.
+    PCB *child = parent->FindZombie(pid);
+    if (child == NULL) {
+	child = pcbTable->Get(pid);
+	if (child == NULL || child == parent || child->parent != parent) {
+	    interrupt->SetLevel(oldLevel);
+	    return -1;
+	}
+	child->joinLock->Acquire();
+	while (!child->exited) {
+	    parent->waitingOn = child;
+	    child->joinCond->Wait(child->joinLock);
+	    parent->waitingOn = NULL;
+	}
+	child->joinLock->Release();
     }
 
-    child->joinLock->Acquire();
-    interrupt->SetLevel(oldLevel);
-    while (!child->exited) {
-	parent->waitingOn = child;
-	child->joinCond->Wait(child->joinLock);
-	parent->waitingOn = NULL;
-    }
     int status = child->exitStatus;
-    child->parent = NULL;
-    child->joinLock->Release();
-
+    parent->RemoveZombie(child);
     delete child;
+    interrupt->SetLevel(oldLevel);
     return status;
 }
 

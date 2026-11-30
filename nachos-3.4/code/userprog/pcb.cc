@@ -13,14 +13,67 @@ PCB::PCB(PCB *parentProcess, Thread *processThread)
     exited = false;
     killPending = false;
     waitingOn = NULL;
+    zombieHead = zombieTail = zombieNext = NULL;
     joinLock = new Lock("join lock");
     joinCond = new Condition("join condition");
 }
 
 PCB::~PCB()
 {
+    FreeZombies();
     delete joinLock;
     delete joinCond;
+}
+
+void
+PCB::AddZombie(PCB *zombie)
+{
+    zombie->zombieNext = NULL;
+    if (zombieTail == NULL)
+        zombieHead = zombie;
+    else
+        zombieTail->zombieNext = zombie;
+    zombieTail = zombie;
+}
+
+PCB *
+PCB::FindZombie(int childPid)
+{
+    for (PCB *z = zombieHead; z != NULL; z = z->zombieNext)
+        if (z->pid == childPid)
+            return z;
+    return NULL;
+}
+
+void
+PCB::RemoveZombie(PCB *zombie)
+{
+    PCB *previous = NULL;
+    PCB *z = zombieHead;
+    while (z != NULL && z != zombie) {
+        previous = z;
+        z = z->zombieNext;
+    }
+    if (z == NULL)
+        return;
+    if (previous == NULL)
+        zombieHead = z->zombieNext;
+    else
+        previous->zombieNext = z->zombieNext;
+    if (zombieTail == z)
+        zombieTail = previous;
+    z->zombieNext = NULL;
+}
+
+void
+PCB::FreeZombies()
+{
+    while (zombieHead != NULL) {
+        PCB *z = zombieHead;
+        zombieHead = z->zombieNext;
+        delete z;
+    }
+    zombieTail = NULL;
 }
 
 PCBTable::PCBTable()
@@ -81,14 +134,8 @@ PCBTable::ReparentChildren(PCB *parent)
     lock->Acquire();
     for (int pid = 1; pid < MAX_PROCESSES; pid++) {
         PCB *child = table[pid];
-        if (child != NULL && child->parent == parent) {
-            child->parent = NULL;
-            if (child->exited) {
-                table[pid] = NULL;
-                pids->Clear(pid);
-                delete child;
-            }
-        }
+        if (child != NULL && child->parent == parent)
+            child->parent = NULL;	// exited children are on parent's zombie list
     }
     lock->Release();
 }
