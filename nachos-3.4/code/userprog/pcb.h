@@ -5,6 +5,7 @@
 #ifndef PCB_H
 #define PCB_H
 
+#include "machine.h"
 #include "bitmap.h"
 
 class Thread;
@@ -21,6 +22,7 @@ class PCB {
     int pid;              // set by PCBTable::Alloc
     PCB *parent;          // NULL for the first process
     Thread *thread;       // kernel thread running this process
+    int startRegs[NumTotalRegs];   // child start state for Fork
 
     // For Exit / Join (Andrei)
     int exitStatus;

@@ -78,7 +78,7 @@ AdvancePC()
 static void
 ForkStart(int unused)
 {
-    currentThread->RestoreUserState();
+    for (int i = 0; i < NumTotalRegs; i++) machine->WriteRegister(i, currentThread->pcb->startRegs[i]);
     currentThread->space->RestoreState();
     CheckForKilledProcess();
     machine->Run();		// never returns
@@ -122,10 +122,10 @@ doFork(int funcAddr)
     // Child starts with the parent's registers (stack pointer, return
     // address, ...), but at funcAddr. When func returns, the child lands
     // right after the Fork() call in the parent's code.
-    child->SaveUserState();
-    child->SetUserRegister(PCReg, funcAddr);
-    child->SetUserRegister(NextPCReg, funcAddr + 4);
-    child->SetUserRegister(PrevPCReg, funcAddr - 4);
+    for (int i = 0; i < NumTotalRegs; i++) childPcb->startRegs[i] = machine->ReadRegister(i);
+    childPcb->startRegs[PCReg] = funcAddr;
+    childPcb->startRegs[NextPCReg] = funcAddr + 4;
+    childPcb->startRegs[PrevPCReg] = funcAddr - 4;
 
     printf("Process [%d] Fork: start at address [0x%x] with [%d] pages memory\n",
 	   parentPcb->pid, funcAddr, child->space->getNumPages());
@@ -235,10 +235,10 @@ TerminateCurrentProcess(int status)
     }
     process->thread = NULL;
     printf("Process [%d] exits with [%d]\n", pid, status);
+    pcbTable->Free(pid);   // free pid at exit so it can be reused
     PublishExit(process, status);
 
     if (orphaned) {
-	pcbTable->Free(pid);
 	thread->pcb = NULL;
 	delete process;
     }
@@ -259,10 +259,10 @@ TerminateReadyProcess(PCB *process)
     thread->pcb = NULL;
     process->thread = NULL;
     printf("Process [%d] exits with [-1]\n", pid);
+    pcbTable->Free(pid);   // free pid at exit so it can be reused
     PublishExit(process, -1);
 
     if (orphaned) {
-	pcbTable->Free(pid);
 	delete process;
     }
     delete thread;
@@ -290,7 +290,6 @@ doJoin(int pid)
     child->parent = NULL;
     child->joinLock->Release();
 
-    pcbTable->Free(pid);
     delete child;
     return status;
 }
@@ -366,13 +365,13 @@ ExceptionHandler(ExceptionType which)
 	    break;
 
 	case SC_Fork:
-	    printf("System Call: [%d] invoked Fork\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Fork.\n", currentThread->pcb->pid);
 	    machine->WriteRegister(2, doFork(machine->ReadRegister(4)));
 	    AdvancePC();
 	    break;
 
 	case SC_Exec:
-	    printf("System Call: [%d] invoked Exec\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Exec.\n", currentThread->pcb->pid);
 	    if (!doExec(machine->ReadRegister(4))) {
 		DEBUG('a', "Exec failed, returning -1\n");
 		machine->WriteRegister(2, -1);
@@ -382,24 +381,24 @@ ExceptionHandler(ExceptionType which)
 	    break;
 
 	case SC_Yield:
-	    printf("System Call: [%d] invoked Yield\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Yield.\n", currentThread->pcb->pid);
 	    currentThread->Yield();
 	    AdvancePC();
 	    break;
 
 	case SC_Exit:
-	    printf("System Call: [%d] invoked Exit\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Exit.\n", currentThread->pcb->pid);
 	    TerminateCurrentProcess(machine->ReadRegister(4));
 	    break;
 
 	case SC_Join:
-	    printf("System Call: [%d] invoked Join\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Join.\n", currentThread->pcb->pid);
 	    machine->WriteRegister(2, doJoin(machine->ReadRegister(4)));
 	    AdvancePC();
 	    break;
 
 	case SC_Kill:
-	    printf("System Call: [%d] invoked Kill\n", currentThread->pcb->pid);
+	    printf("System Call: [%d] invoked Kill.\n", currentThread->pcb->pid);
 	    machine->WriteRegister(2, doKill(machine->ReadRegister(4)));
 	    AdvancePC();
 	    break;
