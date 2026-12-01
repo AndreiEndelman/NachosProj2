@@ -191,8 +191,8 @@ keeps running, so process 1 exits with -1. In test/forkexec.c a forked child
 execs halt while the parent yields. The Exec lines show pid 2, so the child
 keeps its pid.
 
-All three were also run with -rs seeds 1 to 100 in a 32-bit Debian container
-and gave the expected result every time. Temporary programs, not included in
+All three were also run with -rs seeds 1 to 100 and gave the expected result
+every time. Temporary programs, not included in
 test/, checked that a name with no '\0' and NOFF files with bad segment
 addresses also return -1, and that Join gets the exit status of a child that
 called Exec.
