@@ -22,7 +22,8 @@ userprog/memorymanager.h, memorymanager.cc
                            Physical page allocator (new)
 userprog/addrspace.h, addrspace.cc
                            Paged loading, Fork copy constructor, Translate,
-                           frees pages on delete
+                           frees pages on delete, PagesNeeded (checks a NOFF
+                           file for Exec), prints the "Loaded Program" line
 userprog/progtest.cc       First process gets a PCB with pid 1
 userprog/syscall.h         Fork returns the child's pid (SpaceId)
 threads/thread.h, thread.cc
@@ -33,6 +34,9 @@ Makefile.common            Builds memorymanager.cc and pcb.cc
 test/forktest.c            Small Fork test (see Testing)
 test/processtest.c          Yield, Exit, Join, Kill, and invalid-ID test
 test/killblocked.c           Kill of a process blocked in Join
+test/exectest.c, execbad.c, forkexec.c
+                           Exec tests: success, failure cases, Fork + Exec
+test/Makefile              Builds the new test programs
 test/fork.c, join.c, exec.c, kill.c, memory.c, *.out
                            TA test programs and expected output
 
@@ -96,6 +100,45 @@ saves whatever is in the CPU into the thread's register area, which would
 overwrite the child's starting state. The PCB copy is never touched by the
 scheduler, so the child always starts correctly.
 
+Exec: implementation summary (Alec Borque)
+----------------------------
+Exec(name) replaces the program in the current process. It does not create a
+new process, so the thread, PCB and pid stay the same. It takes the address of
+the name from r4 and:
+1. Prints "System Call: [pid] invoked Exec."
+2. Copies the name into a 128-byte kernel buffer, one byte at a time through
+   Translate(). A bad address, or no '\0' within 128 bytes, is a failure.
+3. Prints "Exec Program: [pid] loading [name]" and opens the file.
+4. Turns interrupts off until the new program is loaded, so that with -rs no
+   other process can take the pages it is counting on.
+5. Calls AddrSpace::PagesNeeded(), which checks the NOFF header without taking
+   any pages. It rejects a wrong magic number, a short header, bad segment
+   sizes, a segment outside the address space, and code or data past the end
+   of the file. Otherwise it returns the number of pages needed.
+6. Checks that the program fits in the free pages plus the caller's own pages,
+   since those are released before the new program is loaded.
+7. Deletes the old address space, then builds the new AddrSpace from the file
+   and attaches it to the current thread. The old pages must be freed first
+   or the new program might not fit in the 32 physical pages.
+8. Closes the file and calls InitRegisters() and RestoreState(). The new
+   program starts at address 0.
+
+If steps 2 to 6 fail, Exec writes -1 to r2, calls AdvancePC() and returns. The
+old address space is not touched before step 7, so the caller keeps running.
+On success the PC is not advanced, because there is no return to the caller.
+
+The "Loaded Program" line is printed by the AddrSpace constructor, so it shows
+once for the first program and once for each exec'd program.
+
+Assumptions and limits:
+- File names can be at most 127 characters, and no arguments are passed.
+- Segments of size 0 are not checked, because coff2noff leaves their addresses
+  unset and the loader never reads them.
+- File reads are done with interrupts off. This works with FILESYS_STUB, which
+  reads through Unix. It was not tested with the real Nachos file system.
+- "Exec Program" prints before "Loaded Program". The TA's exec.out has them in
+  the other order, and has "Syscall Call:" on its Exec line.
+
 Yield, Exit, Join, and Kill: implementation summary
 --------------------------------------------------
 Yield calls Thread::Yield and advances the user PC after the process resumes.
@@ -133,11 +176,26 @@ test/killblocked.c exercises killing a process while it is blocked in Join:
 
     ./nachos -rs 5 -x ../test/killblocked
 
-The test should finish with process 1 exiting with status 0. Existing
-exectest.c and execbad.c cover successful Exec and its failure cases:
+The test should finish with process 1 exiting with status 0.
+
+Exec tests (Alec Borque):
 
     ./nachos -x ../test/exectest
     ./nachos -x ../test/execbad
+    ./nachos -x ../test/forkexec
+
+test/exectest.c execs halt, which shuts Nachos down. test/execbad.c tries a
+missing file, a file that is not NOFF (halt.c), a pointer outside its memory,
+and a program that is too big (matmult). Each Exec returns -1 and the program
+keeps running, so process 1 exits with -1. In test/forkexec.c a forked child
+execs halt while the parent yields. The Exec lines show pid 2, so the child
+keeps its pid.
+
+All three were also run with -rs seeds 1 to 100 in a 32-bit Debian container
+and gave the expected result every time. Temporary programs, not included in
+test/, checked that a name with no '\0' and NOFF files with bad segment
+addresses also return -1, and that Join gets the exit status of a child that
+called Exec.
 
 The TA tests (fork, join, exec, kill, memory) are included in test/ with
 their expected output. To compare:
