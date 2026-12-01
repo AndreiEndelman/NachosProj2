@@ -33,6 +33,8 @@ Makefile.common            Builds memorymanager.cc and pcb.cc
 test/forktest.c            Small Fork test (see Testing)
 test/processtest.c          Yield, Exit, Join, Kill, and invalid-ID test
 test/killblocked.c           Kill of a process blocked in Join
+test/fork.c, join.c, exec.c, kill.c, memory.c, *.out
+                           TA test programs and expected output
 
 The process-specific changes are guarded by CHANGED where appropriate.
 List and scheduler support for removing a killed ready thread is shared code.
@@ -55,10 +57,12 @@ mainMemory and returns FALSE for addresses outside the space. The destructor
 returns every page to the memory manager.
 
 Process table. Each process has a PCB holding its pid, parent PCB, kernel
-thread, exit status and a Lock/Condition pair for Join. PCBTable hands out the
-lowest free pid from a BitMap. Pid 0 is never used, so the first process is
-pid 1, matching the sample output. Each Thread has a pcb pointer, and
-StartProcess gives the first program its PCB.
+thread, exit status, a Lock/Condition pair for Join, and the child's starting
+registers for Fork. PCBTable hands out the lowest free pid from a BitMap. Pid
+0 is never used, so the first process is pid 1, matching the sample output.
+A pid is freed as soon as its process exits, so it can be reused right away
+(the TA output reuses pid 2 for each new child). Each Thread has a pcb
+pointer, and StartProcess gives the first program its PCB.
 
 Syscall dispatch. ExceptionHandler switches on the code in r2, reads
 arguments from r4, writes return values to r2, and calls AdvancePC() to move
@@ -75,26 +79,31 @@ Fork(func) takes the address of func from r4 and:
 3. Creates a new Thread and gives it a new AddrSpace built by the copy
    constructor, which takes fresh physical pages and copies the parent's
    pages into them, so parent and child cannot overwrite each other.
-4. Saves the parent's current registers into the child (SaveUserState), then
-   sets the child's PC to func, NextPC to func+4 and PrevPC to func-4. Because
-   the child keeps the parent's stack pointer and return address (r31), when
+4. Copies the parent's current registers into the child's PCB, then sets the
+   child's PC to func, NextPC to func+4 and PrevPC to func-4. Because the
+   child keeps the parent's stack pointer and return address (r31), when
    func returns the child continues right after the Fork() call.
 5. Prints "Process [pid] Fork: start at address [0x...] with [n] pages
    memory" and calls Thread::Fork(ForkStart, 0) to put the child on the ready
    list. The parent gets the child's pid back in r2.
 
-ForkStart is the first thing the child's kernel thread runs. A new thread
-never goes through the restore code in Scheduler::Run(), so ForkStart
-restores the child's registers and page table itself and then calls
-machine->Run().
+ForkStart is the first thing the child's kernel thread runs. It loads the
+child's registers from its PCB, loads the child's page table, and calls
+machine->Run(). The registers are kept in the PCB rather than in the thread
+because with -rs the timer can switch the child out after it is first
+scheduled but before ForkStart runs. When that happens, Scheduler::Run()
+saves whatever is in the CPU into the thread's register area, which would
+overwrite the child's starting state. The PCB copy is never touched by the
+scheduler, so the child always starts correctly.
 
 Yield, Exit, Join, and Kill: implementation summary
 --------------------------------------------------
 Yield calls Thread::Yield and advances the user PC after the process resumes.
 Exit records its status, frees the address space, wakes Join waiters, and
-finishes the kernel thread. Exited children remain in the process table until
-their parent joins them; children of an exiting parent are reparented and
-unclaimed exited children are reclaimed.
+finishes the kernel thread. An exiting process's pid is freed right away so it
+can be reused; its PCB moves to the parent's list of exited, unjoined children
+(zombies), where Join finds it; children of an exiting parent are reparented
+and unclaimed exited children are reclaimed.
 
 Join accepts a direct child process ID, blocks on that child's condition
 variable, and returns the child's exit status. Invalid IDs, non-child IDs,
@@ -129,6 +138,14 @@ exectest.c and execbad.c cover successful Exec and its failure cases:
 
     ./nachos -x ../test/exectest
     ./nachos -x ../test/execbad
+
+The TA tests (fork, join, exec, kill, memory) are included in test/ with
+their expected output. To compare:
+
+    diff <(./nachos -x ../test/fork) ../test/fork.out
+
+All of them were also run with -rs 1, 5, 42 and 99 and finished without
+crashing or hanging.
 
 These tests were built and run in WSL with the bundled MIPS cross-compiler.
 The implementation assumes Kill supplies exit status -1 and Join is limited
